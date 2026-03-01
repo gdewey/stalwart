@@ -88,7 +88,7 @@ impl S3Store {
         let mut retries_left = self.max_retries;
 
         loop {
-            let response = if range.start != 0 || range.end != usize::MAX {
+            let response = match if range.start != 0 || range.end != usize::MAX {
                 self.bucket
                     .get_object_range(
                         &path,
@@ -98,14 +98,23 @@ impl S3Store {
                     .await
             } else {
                 self.bucket.get_object(&path).await
-            }
-            .map_err(into_error)?;
+            } {
+                Ok(response) => response,
+                Err(err) if retries_left > 0 => {
+                    tokio::time::sleep(Duration::from_secs(
+                        1 << (self.max_retries - retries_left).min(6),
+                    ))
+                    .await;
+                    retries_left -= 1;
+                    continue;
+                }
+                Err(err) => return Err(into_error(err)),
+            };
 
             match response.status_code() {
                 200..=299 => return Ok(Some(response.to_vec())),
                 404 => return Ok(None),
-                500..=599 if retries_left > 0 => {
-                    // wait backoff
+                429 | 500..=599 if retries_left > 0 => {
                     tokio::time::sleep(Duration::from_secs(
                         1 << (self.max_retries - retries_left).min(6),
                     ))
@@ -126,16 +135,26 @@ impl S3Store {
         let mut retries_left = self.max_retries;
 
         loop {
-            let response = self
+            let response = match self
                 .bucket
                 .put_object(self.build_key(key), data)
                 .await
-                .map_err(into_error)?;
+            {
+                Ok(response) => response,
+                Err(err) if retries_left > 0 => {
+                    tokio::time::sleep(Duration::from_secs(
+                        1 << (self.max_retries - retries_left).min(6),
+                    ))
+                    .await;
+                    retries_left -= 1;
+                    continue;
+                }
+                Err(err) => return Err(into_error(err)),
+            };
 
             match response.status_code() {
                 200..=299 => return Ok(()),
-                500..=599 if retries_left > 0 => {
-                    // wait backoff
+                429 | 500..=599 if retries_left > 0 => {
                     tokio::time::sleep(Duration::from_secs(
                         1 << (self.max_retries - retries_left).min(6),
                     ))
@@ -156,17 +175,27 @@ impl S3Store {
         let mut retries_left = self.max_retries;
 
         loop {
-            let response = self
+            let response = match self
                 .bucket
                 .delete_object(self.build_key(key))
                 .await
-                .map_err(into_error)?;
+            {
+                Ok(response) => response,
+                Err(err) if retries_left > 0 => {
+                    tokio::time::sleep(Duration::from_secs(
+                        1 << (self.max_retries - retries_left).min(6),
+                    ))
+                    .await;
+                    retries_left -= 1;
+                    continue;
+                }
+                Err(err) => return Err(into_error(err)),
+            };
 
             match response.status_code() {
                 200..=299 => return Ok(true),
                 404 => return Ok(false),
-                500..=599 if retries_left > 0 => {
-                    // wait backoff
+                429 | 500..=599 if retries_left > 0 => {
                     tokio::time::sleep(Duration::from_secs(
                         1 << (self.max_retries - retries_left).min(6),
                     ))
